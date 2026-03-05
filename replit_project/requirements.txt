@@ -1,0 +1,6 @@
+fastapi==0.110.0
+uvicorn[standard]==0.27.0
+telethon==1.36.0
+python-dotenv==1.0.0
+PySocks==1.7.1
+websockets==12.0

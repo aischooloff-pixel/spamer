@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>TG Mass Sender</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet"/>
+<style>
+*{box-sizing:border-box}
+body{background:#030712;color:#f1f5f9;font-family:system-ui,sans-serif;margin:0}
+::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:#111}::-webkit-scrollbar-thumb{background:#374151;border-radius:3px}
+.mono{font-family:'Courier New',monospace}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+
+const {useState,useEffect,useRef,useCallback} = React;
+
+const BASE='/api';
+const api={
+  getAccounts:()=>fetch(`${BASE}/accounts`).then(r=>r.json()),
+  addAccount:(d)=>fetch(`${BASE}/accounts`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>{if(!r.ok)return r.json().then(e=>{throw new Error(e.detail)});return r.json()}),
+  verifyCode:(d)=>fetch(`${BASE}/accounts/${d.aid}/verify`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(r=>{if(!r.ok)return r.json().then(e=>{throw new Error(e.detail)});return r.json()}),
+  deleteAccount:(aid)=>fetch(`${BASE}/accounts/${aid}`,{method:'DELETE'}).then(r=>r.json()),
+  saveConfig:(aid,cfg)=>fetch(`${BASE}/accounts/${aid}/config`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(cfg)}).then(r=>{if(!r.ok)return r.json().then(e=>{throw new Error(e.detail)});return r.json()}),
+  startCampaign:(aid)=>fetch(`${BASE}/accounts/${aid}/start`,{method:'POST'}).then(r=>{if(!r.ok)return r.json().then(e=>{throw new Error(e.detail)});return r.json()}),
+  stopCampaign:(aid)=>fetch(`${BASE}/accounts/${aid}/stop`,{method:'POST'}).then(r=>r.json()),
+};
+function createWS(aid,onMsg){
+  const p=location.protocol==='https:'?'wss':'ws';
+  const ws=new WebSocket(`${p}://${location.host}/ws/${aid}`);
+  ws.onmessage=e=>{try{onMsg(JSON.parse(e.data))}catch(_){}};
+  return ws;
+}
+
+const LOG_CLR={error:'#f87171',warning:'#fbbf24',success:'#4ade80',info:'#d1d5db',ping:'transparent'};
+const ST_CLR={running:'#4ade80',ready:'#60a5fa',unauthorized:'#fbbf24',error:'#f87171'};
+
+function Modal({onClose,onDone}){
+  const[step,setStep]=useState(1);
+  const[aid,setAid]=useState(null);
+  const[err,setErr]=useState('');
+  const[busy,setBusy]=useState(false);
+  const[f,setF]=useState({name:'',api_id:'',api_hash:'',phone:'',proxy:''});
+  const[code,setCode]=useState('');
+  const[pass,setPass]=useState('');
+  const upd=k=>e=>setF(x=>({...x,[k]:e.target.value}));
+  const inp=(lbl,val,onChange,opts={})=>(
+    <div style={{marginBottom:12}}>
+      <div style={{fontSize:12,color:'#9ca3af',marginBottom:4}}>{lbl}</div>
+      <input value={val} onChange={onChange} type={opts.type||'text'} placeholder={opts.ph||''} style={{width:'100%',background:'#1f2937',border:'1px solid #374151',borderRadius:8,padding:'8px 12px',color:'#f1f5f9',fontSize:14,outline:'none'}}/>
+    </div>
+  );
+  const go1=async()=>{
+    if(!f.name||!f.api_id||!f.api_hash||!f.phone){setErr('Fill all fields');return;}
+    setBusy(true);setErr('');
+    try{const r=await api.addAccount({...f,api_id:parseInt(f.api_id)});setAid(r.id);setStep(2);}
+    catch(e){setErr(e.message);}setBusy(false);
+  };
+  const resend=async()=>{
+    if(!aid)return;setBusy(true);setErr('');
+    try{await fetch(`/api/accounts/${aid}/resend`,{method:'POST'}).then(r=>{if(!r.ok)return r.json().then(e=>{throw new Error(e.detail)});return r.json()});setErr('');alert('New code sent!');}
+    catch(e){setErr(e.message);}setBusy(false);
+  };
+  const go2=async()=>{
+    if(!code){setErr('Enter code');return;}
+    setBusy(true);setErr('');
+    try{await api.verifyCode({aid,phone:f.phone,code});onDone();onClose();}
+    catch(e){if(e.message==='2FA_REQUIRED'){setStep(3);setErr('');}else setErr(e.message);}
+    setBusy(false);
+  };
+  const go3=async()=>{
+    setBusy(true);setErr('');
+    try{await api.verifyCode({aid,phone:f.phone,code,password:pass});onDone();onClose();}
+    catch(e){setErr(e.message);}setBusy(false);
+  };
+  return(
+    <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.75)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:50,padding:16}}>
+      <div style={{background:'#111827',border:'1px solid #1f2937',borderRadius:16,width:'100%',maxWidth:420,boxShadow:'0 25px 50px rgba(0,0,0,0.5)'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'16px 20px',borderBottom:'1px solid #1f2937'}}>
+          <span style={{fontWeight:600,fontSize:16}}>{step===1?'Add Account':step===2?'Enter Code':'2FA'}</span>
+          <button onClick={onClose} style={{color:'#6b7280',fontSize:20,background:'none',border:'none',cursor:'pointer',lineHeight:1}}>&times;</button>
+        </div>
+        <div style={{padding:20}}>
+          {step===1&&<>{inp('Name',f.name,upd('name'),{ph:'My Account'})}<div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12}}>{inp('API ID',f.api_id,upd('api_id'),{ph:'12345678'})}{inp('API Hash',f.api_hash,upd('api_hash'),{ph:'abcdef...'})}</div>{inp('Phone',f.phone,upd('phone'),{ph:'+79001234567'})}{inp('Proxy (optional)',f.proxy,upd('proxy'),{ph:'socks5://host:port'})}<div style={{fontSize:12,color:'#6b7280'}}>Get credentials at <a href="https://my.telegram.org" target="_blank" style={{color:'#8b5cf6'}}>my.telegram.org</a></div></>}
+          {step===2&&<>{inp('Code from Telegram',code,e=>setCode(e.target.value),{ph:'12345'})}<div style={{fontSize:12,color:'#6b7280',marginTop:4}}>Didn't receive? <button onClick={resend} style={{color:'#8b5cf6',background:'none',border:'none',cursor:'pointer',fontSize:12,padding:0}}>Resend code</button></div></>}
+          {step===3&&<>{inp('2FA Password',pass,e=>setPass(e.target.value),{ph:'••••••••',type:'password'})}</>}
+          {err&&<div style={{background:'rgba(248,113,113,0.1)',border:'1px solid rgba(248,113,113,0.3)',borderRadius:8,padding:'8px 12px',fontSize:13,color:'#f87171',marginTop:8}}>{err}</div>}
+        </div>
+        <div style={{display:'flex',gap:12,padding:'0 20px 20px'}}>
+          <button onClick={onClose} style={{flex:1,padding:'8px 16px',borderRadius:8,background:'#1f2937',border:'none',color:'#9ca3af',cursor:'pointer',fontSize:14}}>Cancel</button>
+          <button onClick={step===1?go1:step===2?go2:go3} disabled={busy} style={{flex:1,padding:'8px 16px',borderRadius:8,background:'#7c3aed',border:'none',color:'white',cursor:'pointer',fontSize:14,fontWeight:500,opacity:busy?0.6:1}}>
+            {busy?'...':(step===1?'Send Code':step===2?'Verify':'Confirm')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConfigPanel({account,onSaved}){
+  const def=account.config||{};
+  const[cfg,setCfg]=useState({post_link:def.post_link||'',folders:def.folders||'',cooldowns:def.cooldowns||'15,20,25,30,45',max_errors:def.max_errors??5,daily_limit:def.daily_limit??0,warmup:def.warmup??true,burst_size:def.burst_size??3,burst_delay:def.burst_delay??12,proxy_str:def.proxy_str||account.proxy||''});
+  const[busy,setBusy]=useState(false);const[saved,setSaved]=useState(false);const[err,setErr]=useState('');
+  const upd=(k,v)=>setCfg(c=>({...c,[k]:v}));
+  const save=async()=>{
+    if(!cfg.post_link){setErr('Post link required');return;}
+    if(!cfg.folders){setErr('Folders required');return;}
+    setBusy(true);setErr('');
+    try{await api.saveConfig(account.id,cfg);setSaved(true);setTimeout(()=>setSaved(false),2000);onSaved();}
+    catch(e){setErr(e.message);}setBusy(false);
+  };
+  const row=(lbl,hint,child)=>(
+    <div style={{display:'grid',gridTemplateColumns:'2fr 3fr',gap:16,alignItems:'start',padding:'12px 0',borderBottom:'1px solid #1f2937'}}>
+      <div><div style={{fontSize:14,color:'#e5e7eb'}}>{lbl}</div>{hint&&<div style={{fontSize:12,color:'#4b5563',marginTop:2}}>{hint}</div>}</div>
+      <div>{child}</div>
+    </div>
+  );
+  const ti=(val,onChange,ph)=><input value={val} onChange={e=>onChange(e.target.value)} placeholder={ph} style={{width:'100%',background:'#1f2937',border:'1px solid #374151',borderRadius:8,padding:'7px 11px',color:'#f1f5f9',fontSize:13,outline:'none'}}/>;
+  const ni=(val,onChange,min=0)=><input type="number" min={min} value={val} onChange={e=>onChange(+e.target.value)} style={{width:'100%',background:'#1f2937',border:'1px solid #374151',borderRadius:8,padding:'7px 11px',color:'#f1f5f9',fontSize:13,outline:'none'}}/>;
+  const toggle=(val,onChange)=>(
+    <button onClick={()=>onChange(!val)} style={{width:40,height:22,borderRadius:11,background:val?'#7c3aed':'#374151',border:'none',cursor:'pointer',position:'relative',transition:'background 0.2s'}}>
+      <span style={{position:'absolute',top:2,left:val?20:2,width:18,height:18,background:'white',borderRadius:'50%',transition:'left 0.2s',display:'block'}}/>
+    </button>
+  );
+  return(
+    <div>
+      {row('Post link','t.me/channel/42 or t.me/c/.../42',ti(cfg.post_link,v=>upd('post_link',v),'https://t.me/channel/100'))}
+      {row('Folders','t.me/addlist/... or folder name',<textarea value={cfg.folders} onChange={e=>upd('folders',e.target.value)} rows={2} placeholder="https://t.me/addlist/ABC,My Folder" style={{width:'100%',background:'#1f2937',border:'1px solid #374151',borderRadius:8,padding:'7px 11px',color:'#f1f5f9',fontSize:13,outline:'none',resize:'none'}}/>)}
+      {row('Cooldowns (sec)','Random pool, comma-separated',ti(cfg.cooldowns,v=>upd('cooldowns',v),'15,20,25,30,45'))}
+      {row('Burst mode','Quick messages before cooldown',
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
+          <div><div style={{fontSize:11,color:'#6b7280',marginBottom:4}}>Burst size</div>{ni(cfg.burst_size,v=>upd('burst_size',v),0)}</div>
+          <div><div style={{fontSize:11,color:'#6b7280',marginBottom:4}}>Burst delay (sec)</div>{ni(cfg.burst_delay,v=>upd('burst_delay',v),5)}</div>
+        </div>)}
+      {row('Daily limit','0 = unlimited',ni(cfg.daily_limit,v=>upd('daily_limit',v)))}
+      {row('Max errors','Autostop after N errors',ni(cfg.max_errors,v=>upd('max_errors',v),1))}
+      {row('Warmup','Read chats before broadcast',toggle(cfg.warmup,v=>upd('warmup',v)))}
+      {row('Proxy','socks5://user:pass@host:port',ti(cfg.proxy_str,v=>upd('proxy_str',v),'socks5://host:port'))}
+      {err&&<div style={{background:'rgba(248,113,113,0.1)',borderRadius:8,padding:'8px 12px',fontSize:13,color:'#f87171',marginTop:12}}>{err}</div>}
+      <div style={{marginTop:16}}>
+        <button onClick={save} disabled={busy} style={{padding:'8px 20px',borderRadius:8,background:saved?'#16a34a':'#7c3aed',border:'none',color:'white',cursor:'pointer',fontSize:14,fontWeight:500,opacity:busy?0.6:1}}>
+          {busy?'Saving...':(saved?'✓ Saved':'Save Config')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Logs({accountId,isRunning}){
+  const[logs,setLogs]=useState([]);
+  const bot=useRef(null);
+  useEffect(()=>{
+    if(!accountId)return;
+    const ws=createWS(accountId,e=>{
+      if(e.idle||e.level==='ping')return;
+      setLogs(p=>[...p.slice(-300),e]);
+    });
+    return()=>ws.close();
+  },[accountId]);
+  useEffect(()=>{bot.current?.scrollIntoView({behavior:'smooth'});},[logs]);
+  return(
+    <div style={{display:'flex',flexDirection:'column',height:'100%'}}>
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:12}}>
+        <div style={{display:'flex',alignItems:'center',gap:8,fontSize:13,color:'#6b7280'}}>
+          <span>📋 Live logs</span>
+          {isRunning&&<span style={{width:8,height:8,borderRadius:'50%',background:'#4ade80',display:'inline-block',animation:'pulse 1.5s infinite'}}/>}
+        </div>
+        <button onClick={()=>setLogs([])} style={{fontSize:11,color:'#4b5563',background:'none',border:'none',cursor:'pointer'}}>Clear</button>
+      </div>
+      <div style={{flex:1,background:'#030712',borderRadius:12,border:'1px solid #1f2937',padding:12,overflowY:'auto',fontFamily:'Courier New,monospace',fontSize:12,lineHeight:1.6,minHeight:300}}>
+        {logs.length===0?<span style={{color:'#374151',fontStyle:'italic'}}>{isRunning?'Waiting for logs...':'Start a campaign to see logs'}</span>
+          :logs.map((l,i)=>(
+            <div key={i} style={{color:LOG_CLR[l.level]||'#d1d5db'}}>
+              <span style={{color:'#374151',userSelect:'none'}}>{l.ts} </span>{l.message}
+            </div>
+          ))}
+        <div ref={bot}/>
+      </div>
+    </div>
+  );
+}
+
+function App(){
+  const[accounts,setAccounts]=useState([]);
+  const[sel,setSel]=useState(null);
+  const[tab,setTab]=useState('config');
+  const[showAdd,setShowAdd]=useState(false);
+  const load=useCallback(async()=>{try{setAccounts(await api.getAccounts());}catch(_){};},[]);
+  useEffect(()=>{load();},[]);
+  useEffect(()=>{const iv=setInterval(load,3000);return()=>clearInterval(iv);},[load]);
+  const selAcc=accounts.find(a=>a.id===sel);
+  const startStop=async(aid,running)=>{
+    try{running?await api.stopCampaign(aid):await api.startCampaign(aid);await load();}
+    catch(e){alert(e.message);}
+  };
+  const del=async(aid)=>{
+    if(!confirm('Delete account?'))return;
+    await api.deleteAccount(aid);
+    if(sel===aid)setSel(null);
+    await load();
+  };
+  const startAll=async()=>{
+    for(const a of accounts){
+      if(a.status==='ready'&&a.config?.post_link){try{await api.startCampaign(a.id);}catch(_){}}
+    }
+    await load();
+  };
+  const stopAll=async()=>{
+    for(const a of accounts){if(a.status==='running'){try{await api.stopCampaign(a.id);}catch(_){}}}
+    await load();
+  };
+  const running=accounts.filter(a=>a.status==='running').length;
+  const totalSent=accounts.reduce((s,a)=>s+(a.stats?.success||0),0);
+  const btn=(lbl,onClick,bg,color)=>(
+    <button onClick={onClick} style={{padding:'7px 14px',borderRadius:8,background:bg,border:'none',color,cursor:'pointer',fontSize:13,fontWeight:500,display:'flex',alignItems:'center',gap:6}}>
+      {lbl}
+    </button>
+  );
+  return(
+    <div style={{minHeight:'100vh',background:'#030712',color:'#f1f5f9',display:'flex',flexDirection:'column'}}>
+      {/* Header */}
+      <div style={{borderBottom:'1px solid #111827',background:'rgba(17,24,39,0.8)',padding:'12px 24px',display:'flex',alignItems:'center',justifyContent:'space-between',backdropFilter:'blur(8px)'}}>
+        <div style={{display:'flex',alignItems:'center',gap:12}}>
+          <div style={{width:34,height:34,borderRadius:10,background:'#7c3aed',display:'flex',alignItems:'center',justifyContent:'center',fontSize:18}}>🌙</div>
+          <div>
+            <div style={{fontWeight:700,fontSize:15}}>TG Mass Sender</div>
+            <div style={{fontSize:12,color:'#6b7280'}}>{accounts.length} accounts · {running} running · {totalSent} sent</div>
+          </div>
+        </div>
+        <div style={{display:'flex',gap:8}}>
+          {running>0&&btn('⏹ Stop All',stopAll,'rgba(220,38,38,0.15)','#f87171')}
+          {btn('▶ Start All',startAll,'rgba(22,163,74,0.15)','#4ade80')}
+        </div>
+      </div>
+
+      <div style={{display:'flex',flex:1,overflow:'hidden',height:'calc(100vh - 58px)'}}>
+        {/* Sidebar */}
+        <div style={{width:260,borderRight:'1px solid #111827',background:'rgba(17,24,39,0.5)',display:'flex',flexDirection:'column'}}>
+          <div style={{padding:12,borderBottom:'1px solid #111827'}}>
+            <button onClick={()=>setShowAdd(true)} style={{width:'100%',padding:'8px 12px',borderRadius:10,background:'#7c3aed',border:'none',color:'white',cursor:'pointer',fontSize:14,fontWeight:500}}>+ Add Account</button>
+          </div>
+          <div style={{flex:1,overflowY:'auto',padding:12,display:'flex',flexDirection:'column',gap:8}}>
+            {accounts.length===0&&<div style={{textAlign:'center',padding:'32px 0',color:'#374151',fontSize:13}}>No accounts yet</div>}
+            {accounts.map(a=>(
+              <div key={a.id} style={{position:'relative'}} className="group">
+                <button onClick={()=>setSel(a.id)} style={{width:'100%',textAlign:'left',padding:12,borderRadius:12,background:sel===a.id?'rgba(124,58,237,0.2)':'rgba(31,41,55,0.5)',border:`1px solid ${sel===a.id?'rgba(124,58,237,0.4)':'rgba(55,65,81,0.5)'}`,cursor:'pointer',transition:'all 0.15s'}}>
+                  <div style={{display:'flex',alignItems:'center',gap:10}}>
+                    <div style={{width:32,height:32,borderRadius:8,background:`${ST_CLR[a.status]||'#fbbf24'}20`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:13,fontWeight:700,color:ST_CLR[a.status]||'#fbbf24'}}>
+                      {a.name[0]?.toUpperCase()}
+                    </div>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div style={{fontSize:13,fontWeight:500,color:'#e5e7eb',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.name}</div>
+                      <div style={{fontSize:11,color:'#4b5563',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.phone}</div>
+                    </div>
+                    <div>
+                      <div style={{fontSize:11,color:ST_CLR[a.status]||'#fbbf24',background:`${ST_CLR[a.status]||'#fbbf24'}15`,padding:'2px 7px',borderRadius:6,border:`1px solid ${ST_CLR[a.status]||'#fbbf24'}30`}}>{a.status}</div>
+                      {a.status==='running'&&a.stats&&<div style={{fontSize:10,color:'#4b5563',textAlign:'right',marginTop:2}}>{a.stats.success||0}✓ {a.stats.failed||0}✗</div>}
+                    </div>
+                  </div>
+                </button>
+                <div style={{position:'absolute',top:8,right:8,display:'none',gap:4}} className="group-actions">
+                  <button onClick={e=>{e.stopPropagation();startStop(a.id,a.status==='running');}} style={{padding:'4px 6px',borderRadius:6,background:a.status==='running'?'rgba(220,38,38,0.2)':'rgba(22,163,74,0.2)',border:'none',color:a.status==='running'?'#f87171':'#4ade80',cursor:'pointer',fontSize:12}}>{a.status==='running'?'⏹':'▶'}</button>
+                  <button onClick={e=>{e.stopPropagation();del(a.id);}} style={{padding:'4px 6px',borderRadius:6,background:'rgba(75,85,99,0.5)',border:'none',color:'#9ca3af',cursor:'pointer',fontSize:12}}>🗑</button>
+                </div>
+              </div>
+            ))}
+          </div>
+          {/* Total stats */}
+          <div style={{padding:12,borderTop:'1px solid #111827'}}>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr',gap:8}}>
+              {[['Sent',accounts.reduce((s,a)=>s+(a.stats?.success||0),0),'#4ade80'],['Fail',accounts.reduce((s,a)=>s+(a.stats?.failed||0),0),'#f87171'],['Skip',accounts.reduce((s,a)=>s+(a.stats?.skipped||0),0),'#fbbf24']].map(([l,v,c])=>(
+                <div key={l} style={{background:'#111827',borderRadius:8,padding:'8px',textAlign:'center'}}>
+                  <div style={{fontSize:16,fontWeight:700,color:c}}>{v}</div>
+                  <div style={{fontSize:11,color:'#4b5563'}}>{l}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Main panel */}
+        <div style={{flex:1,overflowY:'auto'}}>
+          {!selAcc?(
+            <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:'100%'}}>
+              <div style={{textAlign:'center',color:'#374151'}}>
+                <div style={{fontSize:48,marginBottom:8}}>←</div>
+                <div style={{fontSize:14}}>Select an account</div>
+              </div>
+            </div>
+          ):(
+            <div style={{padding:24,maxWidth:720}}>
+              {/* Account header */}
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:24}}>
+                <div>
+                  <div style={{fontSize:20,fontWeight:700,color:'#f1f5f9'}}>{selAcc.name}</div>
+                  <div style={{fontSize:13,color:'#6b7280'}}>{selAcc.phone}</div>
+                </div>
+                <div style={{display:'flex',alignItems:'center',gap:12}}>
+                  <div style={{fontSize:13,color:ST_CLR[selAcc.status],background:`${ST_CLR[selAcc.status]}15`,padding:'4px 12px',borderRadius:20,border:`1px solid ${ST_CLR[selAcc.status]}30`}}>{selAcc.status}</div>
+                  {selAcc.has_session&&(
+                    <button onClick={()=>startStop(selAcc.id,selAcc.status==='running')}
+                      style={{padding:'8px 16px',borderRadius:10,background:selAcc.status==='running'?'rgba(220,38,38,0.2)':'rgba(22,163,74,0.2)',border:`1px solid ${selAcc.status==='running'?'rgba(220,38,38,0.3)':'rgba(22,163,74,0.3)'}`,color:selAcc.status==='running'?'#f87171':'#4ade80',cursor:'pointer',fontSize:14,fontWeight:500}}>
+                      {selAcc.status==='running'?'⏹ Stop':'▶ Start'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Stats */}
+              {selAcc.status==='running'&&selAcc.stats&&(
+                <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:12,marginBottom:24}}>
+                  {[['Sent',selAcc.stats.success||0,'#4ade80'],['Failed',selAcc.stats.failed||0,'#f87171'],['Skipped',selAcc.stats.skipped||0,'#fbbf24'],['Total',selAcc.stats.total||0,'#60a5fa']].map(([l,v,c])=>(
+                    <div key={l} style={{background:`${c}10`,border:`1px solid ${c}20`,borderRadius:12,padding:12}}>
+                      <div style={{fontSize:24,fontWeight:700,color:c}}>{v}</div>
+                      <div style={{fontSize:12,color:`${c}80`,marginTop:2}}>{l}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Tabs */}
+              <div style={{display:'flex',gap:4,background:'rgba(31,41,55,0.5)',padding:4,borderRadius:12,width:'fit-content',marginBottom:20}}>
+                {[['config','⚙ Config'],['logs','📋 Logs']].map(([k,lbl])=>(
+                  <button key={k} onClick={()=>setTab(k)} style={{padding:'6px 16px',borderRadius:8,background:tab===k?'#1f2937':'transparent',border:'none',color:tab===k?'#f1f5f9':'#6b7280',cursor:'pointer',fontSize:13,fontWeight:tab===k?500:400,transition:'all 0.15s'}}>
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {tab==='config'&&<div style={{background:'#0f172a',border:'1px solid #1f2937',borderRadius:16,padding:20}}><ConfigPanel account={selAcc} onSaved={load}/></div>}
+              {tab==='logs'&&<div style={{background:'#0f172a',border:'1px solid #1f2937',borderRadius:16,padding:20,minHeight:400}}><Logs accountId={selAcc.id} isRunning={selAcc.status==='running'}/></div>}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {showAdd&&<Modal onClose={()=>setShowAdd(false)} onDone={()=>{load();setShowAdd(false);}}/>}
+      <style>{`
+        .group:hover .group-actions{display:flex!important}
+        @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+      `}</style>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
